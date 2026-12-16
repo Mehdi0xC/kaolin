@@ -447,7 +447,7 @@ def _collision_hessian_diag_blocks_wp_kernel(coeff: float,
         elif vt_norm < 1.0:
             # Stick regime (quadratic friction); extra out-of-plane curvature from vt
             hessian[c] += mu_fn / dt * (
-                f1_nu * tangent_proj - wp.outer(vt, vt) / (vt_norm * dt)
+                f1_nu * tangent_proj - wp.outer(vt, vt) / vt_norm
             )
         else:
             # Slip regime (linear kinetic friction); out-of-plane curvature term
@@ -478,7 +478,7 @@ def _collision_hessian_diag_blocks_wp_kernel(coeff: float,
         # Higher order derivatives of barrier/log-barrier and quadratic slip term
         d2barrier_d_hat = -2.0 / (dp * dp)
         dddcdp_d_hat = -2.0 * ddcdp_d_hat / dp
-        df_d_hat = dbarrier_d_hat - dc / (dp * dp)
+        df_d_hat = dbarrier_d_hat + ddcdp_d_hat
         dg_d_hat = d2barrier_d_hat + dddcdp_d_hat
         # d3E/d_dhat3: third derivative, for chain rule in frictional-tangential coupling
         d3E_d_hat3 = -df_d_hat - dg_d_hat * dc - (dbarrier_d_hat + ddcdp_d_hat)

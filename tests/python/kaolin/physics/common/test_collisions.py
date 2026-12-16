@@ -39,13 +39,15 @@ def _collision_contact_energy_analytical(
     energy = -dc * dc * torch.log(dp)
 
     vt = (offset - d * nor) / mu_dt
-    vt_norm = vt.norm()
+    # The cubic term has zero curvature at rest. Avoid differentiating sqrt at zero.
+    vt_sq = torch.dot(vt, vt)
+    vt_norm = vt_sq.sqrt() if vt_sq > 0 else vt_sq.new_zeros(())
     mu_fn = -mu * dE_d_hat / rc
     h_vt = (
-        0.5 * nu * vt_norm * vt_norm
+        0.5 * nu * vt_sq
         + torch.where(
             vt_norm < 1.0,
-            vt_norm * vt_norm * (1.0 - vt_norm / 3.0),
+            vt_sq * (1.0 - vt_norm / 3.0),
             vt_norm - 1.0 / 3.0,
         )
     )
@@ -634,8 +636,9 @@ def test_collision_hessian(test_scenes):
         "Collision hessian doesn't match analytical calculation"
 
 
-def test_collision_friction_hessian():
-    """Friction Hessian with tangential motion; FD of gradient vs analytical blocks."""
+@pytest.mark.parametrize("vt_norm", [0.0, 0.25, 0.75, 5.0])
+def test_collision_friction_hessian(vt_norm):
+    """Check the friction Hessian at rest, in stick and in slip."""
     device = 'cuda'
     sep = 0.08
     collision_radius = 0.05
@@ -666,15 +669,27 @@ def test_collision_friction_hessian():
     collision.detect_collisions(dx, x0, obj_ids, is_static)
     assert collision.num_contacts == 1
 
+    idx_a = wp.to_torch(collision.collision_indices_a)[0].item()
+    mu_dt = dt * collision.friction_reg
     t_dx = wp.to_torch(dx).clone()
-    t_dx[0, 1] = 0.005
+    t_dx[idx_a, 1] = vt_norm * mu_dt
     dx = wp.from_torch(t_dx, dtype=wp.vec3)
 
     hessian_blocks = wp.to_torch(collision.hessian(dx, x0, coeff=1.0))
     hessian = hessian_blocks[0]
 
-    idx_a = wp.to_torch(collision.collision_indices_a)[0].item()
-    G0 = wp.to_torch(collision.gradient(dx, x0, coeff=1.0))[0]
+    torch.testing.assert_close(hessian, hessian.T, rtol=1e-5, atol=1e-5)
+    if vt_norm < 1.0:
+        # The contact normal is along x.
+        assert torch.linalg.eigvalsh(hessian[1:, 1:]).min() >= 0
+
+    gap = wp.to_torch(collision.collision_kinematic_gaps)[0].double()
+    normal = wp.to_torch(collision.collision_normals)[0].double()
+    energy = partial(_collision_contact_energy_analytical, nor=normal, rc=2.0 * collision_radius,
+                     rp_ratio=impenetrable_barrier_ratio, mu=friction, mu_dt=mu_dt,
+                     nu=collision.friction_fluid * collision.friction_reg)
+    expected = torch.autograd.functional.hessian(energy, gap + t_dx[idx_a].double())
+    torch.testing.assert_close(hessian.double(), expected, rtol=1e-4, atol=1e-5)
 
     hessian_fd = torch.zeros(3, 3, device=device, dtype=t_dx.dtype)
     eps = 1e-4
